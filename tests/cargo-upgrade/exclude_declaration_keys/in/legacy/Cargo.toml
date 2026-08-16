@@ -1,0 +1,10 @@
+[package]
+name = "legacy-member"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+legacy-foo.workspace = true

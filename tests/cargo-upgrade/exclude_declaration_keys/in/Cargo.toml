@@ -1,0 +1,8 @@
+[workspace]
+members = ["canonical", "special", "legacy"]
+resolver = "2"
+
+[workspace.dependencies]
+my-package = { version = "0.1.1", default-features = false }
+special-foo = { package = "my-package", version = "0.2.0", default-features = false }
+legacy-foo = { package = "my-package", version = "20.0.0", default-features = false }

@@ -63,6 +63,8 @@ $ cargo upgrade -p docopt@~0.9 -p serde@>=0.9,<2.0
 $ cargo upgrade --exclude docopt --exclude serde
 ```
 
+`--exclude` matches a dependency declaration's `Cargo.toml` key. For `special-foo = { package = "foo", version = "1.4" }`, use `--exclude special-foo`, not `--exclude foo`.
+
 #### Usage
 
 ```console
@@ -91,7 +93,7 @@ Version:
 
 Dependencies:
   -p, --package <PKGID[@<VERSION>]>  Crate to be upgraded
-      --exclude <PKGID>              Crates to exclude and not upgrade
+      --exclude <DEPENDENCY>         Exclude a dependency declaration by its Cargo.toml key
       --recursive [<true|false>]     Recursively update locked dependencies
 
 ```

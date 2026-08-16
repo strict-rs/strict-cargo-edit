@@ -94,8 +94,8 @@ pub(crate) struct UpgradeArgs {
     )]
     package: Vec<String>,
 
-    /// Crates to exclude and not upgrade.
-    #[arg(long, value_name = "PKGID", help_heading = "Dependencies")]
+    /// Exclude a dependency declaration by its Cargo.toml key.
+    #[arg(long, value_name = "DEPENDENCY", help_heading = "Dependencies")]
     exclude: Vec<String>,
 
     /// Recursively update locked dependencies
@@ -248,7 +248,7 @@ fn exec(args: UpgradeArgs) -> CargoResult<()> {
                 {
                     reason.get_or_insert(Reason::Excluded);
                 }
-                if args.exclude.contains(&dependency.name) {
+                if dependency_is_excluded(&dependency, &args.exclude) {
                     reason.get_or_insert(Reason::Excluded);
                 }
                 let old_version_req = match dependency.version() {
@@ -692,6 +692,12 @@ fn find_ws_members(ws: &cargo_metadata::Metadata) -> Vec<cargo_metadata::Package
         .collect()
 }
 
+fn dependency_is_excluded(dependency: &Dependency, excluded_declaration_keys: &[String]) -> bool {
+    excluded_declaration_keys
+        .iter()
+        .any(|excluded_key| excluded_key == dependency.toml_key())
+}
+
 fn is_pinned_req(old_version_req: &str) -> bool {
     if let Ok(version_req) = VersionReq::parse(old_version_req) {
         version_req.comparators.iter().any(|comparator| {
@@ -1034,6 +1040,28 @@ fn write_cell(content: &str, width: usize, spec: &ColorSpec) -> CargoResult<()> 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn dependency_exclusion_uses_manifest_declaration_keys() {
+        let canonical = Dependency::new("foo");
+        let special = Dependency::new("foo").set_rename("special-foo");
+        let legacy = Dependency::new("foo").set_rename("legacy-foo");
+
+        let special_only = vec!["special-foo".to_owned()];
+        assert!(!dependency_is_excluded(&canonical, &special_only));
+        assert!(dependency_is_excluded(&special, &special_only));
+        assert!(!dependency_is_excluded(&legacy, &special_only));
+
+        let canonical_only = vec!["foo".to_owned()];
+        assert!(dependency_is_excluded(&canonical, &canonical_only));
+        assert!(!dependency_is_excluded(&special, &canonical_only));
+        assert!(!dependency_is_excluded(&legacy, &canonical_only));
+
+        let repeated = vec!["foo".to_owned(), "legacy-foo".to_owned()];
+        assert!(dependency_is_excluded(&canonical, &repeated));
+        assert!(!dependency_is_excluded(&special, &repeated));
+        assert!(dependency_is_excluded(&legacy, &repeated));
+    }
 
     #[test]
     fn exact_is_pinned_req() {

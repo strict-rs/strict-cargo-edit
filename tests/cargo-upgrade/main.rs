@@ -5,6 +5,7 @@
 mod alt_registry;
 mod cli_rust_version;
 mod dry_run;
+mod exclude_declaration_keys;
 mod exclude_dep;
 mod exclude_renamed;
 mod ignore_rust_version;

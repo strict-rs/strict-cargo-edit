@@ -18,7 +18,7 @@ fn case() {
         .arg("upgrade")
         .args([
             "--exclude",
-            "regex",
+            "rx",
             "--verbose",
             "--verbose",
             "--incompatible",
