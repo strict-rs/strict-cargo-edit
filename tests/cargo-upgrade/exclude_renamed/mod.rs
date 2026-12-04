@@ -10,6 +10,10 @@ use cargo_test_support::current_dir;
 fn case() {
     cargo_test_support::registry::init();
     crate::add_everything_registry_packages(false);
+    cargo_test_support::registry::Package::new("toml_edit", "0.1.5").publish();
+    for version in ["0.2.0", "1.0.0"] {
+        cargo_test_support::registry::Package::new("regex", version).publish();
+    }
     let project = Project::from_template(current_dir!().join("in"));
     let project_root = project.root();
     let cwd = &project_root;

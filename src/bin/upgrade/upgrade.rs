@@ -1,18 +1,19 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
 use cargo_edit::{
     CargoResult, CertsSource, CrateSpec, Dependency, IndexCache, LocalManifest, RustVersion,
-    Source, find_compatible_version, find_latest_version, registry_url, set_dep_version,
-    shell_note, shell_status, shell_warn, shell_write_stdout,
+    Source, find_compatible_version, find_latest_version, set_dep_version, shell_note,
+    shell_status, shell_warn, shell_write_stdout,
 };
 use clap::Args;
 use indexmap::IndexMap;
 use semver::{Op, VersionReq};
 use termcolor::{Color, ColorSpec};
+
+use crate::workspace::{discover_workspace, update_lockfile, with_metadata_failure};
 
 /// Upgrade dependency version requirements in Cargo.toml manifest files
 #[derive(Debug, Args)]
@@ -170,12 +171,47 @@ fn exec(args: UpgradeArgs) -> CargoResult<()> {
         .filter_level(args.verbose.log_level_filter())
         .init();
 
-    let offline = false;
-    let mut index = IndexCache::new(CertsSource::Native);
+    let (metadata, initial_error) =
+        discover_workspace(args.manifest_path.as_deref(), args.locked || args.dry_run)?;
+    let mut written = Vec::new();
+    let result = upgrade_manifests(&args, &metadata, &mut written);
+    let result = match (result, initial_error) {
+        (Ok(()), Some(error)) if written.is_empty() && !args.dry_run => Err(error.into()),
+        (Err(error), Some(initial)) => Err(with_metadata_failure(
+            error,
+            "initial workspace resolution",
+            initial,
+        )),
+        (result, _) => result,
+    };
+    if written.is_empty() {
+        result
+    } else {
+        result.with_context(|| {
+            let cwd = std::env::current_dir().ok();
+            let paths = written
+                .iter()
+                .map(|path| {
+                    cwd.as_ref()
+                        .and_then(|dir| pathdiff::diff_paths(path, dir))
+                        .unwrap_or_else(|| path.clone())
+                        .display()
+                        .to_string()
+                })
+                .collect::<Vec<_>>();
+            format!("upgrade failed after writing {}", paths.join(", "))
+        })
+    }
+}
 
-    let metadata = resolve_ws(args.manifest_path.as_deref(), args.locked, offline)?;
+fn upgrade_manifests(
+    args: &UpgradeArgs,
+    metadata: &cargo_metadata::Metadata,
+    written: &mut Vec<PathBuf>,
+) -> CargoResult<()> {
+    let mut index = IndexCache::new(CertsSource::Native);
     let root_manifest_path = metadata.workspace_root.as_std_path().join("Cargo.toml");
-    let manifests = find_ws_members(&metadata);
+    let manifests = metadata.workspace_packages();
     let mut manifests = manifests
         .into_iter()
         .map(|p| {
@@ -302,10 +338,7 @@ fn exec(args: UpgradeArgs) -> CargoResult<()> {
                     .and_then(|s| s.as_registry())
                     .is_some()
                 {
-                    // Update indices for any alternative registries, unless
-                    // we're offline.
-                    let registry_url = registry_url(&manifest_path, dependency.registry())?;
-                    let krate = index.krate(&registry_url, &dependency.name)?;
+                    let krate = index.registry_krate(dependency.registry(), &dependency.name)?;
                     let versions = krate
                         .as_ref()
                         .map(|k| k.versions.as_slice())
@@ -458,145 +491,22 @@ fn exec(args: UpgradeArgs) -> CargoResult<()> {
         }
         if !args.dry_run && !args.locked && crate_modified {
             manifest.write()?;
+            written.push(manifest_path);
         }
     }
 
-    if modified_crates.is_empty() {
-    } else if args.locked {
+    if !modified_crates.is_empty() && args.locked {
         anyhow::bail!("cannot upgrade due to `--locked`");
-    } else if args.dry_run {
-    } else {
-        // Ensure lock file is updated and collect data for `recursive`
-        let metadata = resolve_ws(Some(&root_manifest_path), args.locked, offline)?;
-        let mut locked = metadata.packages;
-
-        let precise_deps = selected_dependencies
-            .iter()
-            .filter_map(|(name, req)| {
-                req.as_ref()
-                    .and_then(|req| VersionReq::parse(req).ok())
-                    .and_then(|req| {
-                        let precise = precise_version(&req)?;
-                        Some((name, (req, precise)))
-                    })
-            })
-            .collect::<BTreeMap<_, _>>();
-        if !precise_deps.is_empty() {
-            // Rollback the updates to the precise version
-            //
-            // Reusing updates (resolve_ws) so we know what lock_version to reference
-            for (name, (req, precise)) in &precise_deps {
-                for lock_version in locked
-                    .iter()
-                    .filter(|p| p.name.as_str() == *name)
-                    .map(|p| &p.version)
-                    .filter(|v| req.matches(v))
-                {
-                    let mut cmd = std::process::Command::new("cargo");
-                    cmd.arg("update");
-                    cmd.arg("--manifest-path").arg(&root_manifest_path);
-                    if args.locked {
-                        cmd.arg("--locked");
-                    }
-                    // NOTE: This will skip the official recursive check and we don't
-                    // recursively update its dependencies
-                    let dep = format!("{name}@{lock_version}");
-                    cmd.arg("--precise").arg(precise);
-                    cmd.arg("--package").arg(dep);
-                    // If we're going to request an update, it would have already been done by now
-                    cmd.arg("--offline");
-                    log::trace!("Running {cmd:?}");
-                    let output = cmd.output().context("failed to lock to precise version")?;
-                    if !output.status.success() {
-                        return Err(anyhow::format_err!(
-                            "{}",
-                            String::from_utf8_lossy(&output.stderr)
-                        ))
-                        .context("failed to lock to precise version");
-                    }
-                }
-            }
-
-            // Update data for `recursive` with precise_deps
-            let offline = true; // index should already be updated
-            let metadata = resolve_ws(Some(&root_manifest_path), args.locked, offline)?;
-            locked = metadata.packages;
-        }
-
-        if !git_crates.is_empty() && args.compatible.as_bool() {
-            shell_status("Upgrading", "git dependencies")?;
-            let mut cmd = std::process::Command::new("cargo");
-            cmd.arg("update");
-            cmd.arg("--manifest-path").arg(&root_manifest_path);
-            if args.locked {
-                cmd.arg("--locked");
-            }
-            for dep in git_crates.iter() {
-                for lock_version in locked
-                    .iter()
-                    .filter(|p| {
-                        p.name.as_str() == *dep
-                            && p.source
-                                .as_ref()
-                                .map(|s| s.repr.starts_with("git+"))
-                                .unwrap_or(false)
-                    })
-                    .map(|p| &p.version)
-                {
-                    let dep = format!("{dep}@{lock_version}");
-                    cmd.arg("--package").arg(dep);
-                }
-            }
-            // If we're going to request an update, it would have already been done by now
-            cmd.arg("--offline");
-            log::trace!("Running {cmd:?}");
-            let status = cmd.status().context("recursive dependency update failed")?;
-            if !status.success() {
-                anyhow::bail!("recursive dependency update failed");
-            }
-
-            // Update data for `recursive` with precise_deps
-            let offline = true; // index should already be updated
-            let metadata = resolve_ws(Some(&root_manifest_path), args.locked, offline)?;
-            locked = metadata.packages;
-        }
-
-        if args.recursive.unwrap_or_else(|| args.compatible.as_bool()) {
-            shell_status("Upgrading", "recursive dependencies")?;
-            let mut cmd = std::process::Command::new("cargo");
-            cmd.arg("update");
-            cmd.arg("--manifest-path").arg(&root_manifest_path);
-            if args.locked {
-                cmd.arg("--locked");
-            }
-            // Limit recursive update to what we touched
-            cmd.arg("--aggressive");
-            let mut still_run = false;
-            for dep in modified_crates
-                .iter()
-                // Already updated so avoid discarding the precise version selection
-                .filter(|c| !precise_deps.contains_key(c))
-            {
-                for lock_version in locked
-                    .iter()
-                    .filter(|p| p.name.as_str() == *dep)
-                    .map(|p| &p.version)
-                {
-                    let dep = format!("{dep}@{lock_version}");
-                    cmd.arg("--package").arg(dep);
-                    still_run = true;
-                }
-            }
-            // If we're going to request an update, it would have already been done by now
-            cmd.arg("--offline");
-            if still_run {
-                log::trace!("Running {cmd:?}");
-                let status = cmd.status().context("recursive dependency update failed")?;
-                if !status.success() {
-                    anyhow::bail!("recursive dependency update failed");
-                }
-            }
-        }
+    }
+    if !written.is_empty() {
+        update_lockfile(
+            &root_manifest_path,
+            &selected_dependencies,
+            &modified_crates,
+            &git_crates,
+            args.compatible.as_bool(),
+            args.recursive.unwrap_or_else(|| args.compatible.as_bool()),
+        )?;
     }
 
     let unused = selected_dependencies
@@ -657,41 +567,6 @@ fn exec(args: UpgradeArgs) -> CargoResult<()> {
     Ok(())
 }
 
-fn resolve_ws(
-    manifest_path: Option<&Path>,
-    locked: bool,
-    offline: bool,
-) -> CargoResult<cargo_metadata::Metadata> {
-    let mut cmd = cargo_metadata::MetadataCommand::new();
-    if let Some(manifest_path) = manifest_path {
-        cmd.manifest_path(manifest_path);
-    }
-    cmd.features(cargo_metadata::CargoOpt::AllFeatures);
-    let mut other = Vec::new();
-    if locked {
-        other.push("--locked".to_owned());
-    }
-    if offline {
-        other.push("--offline".to_owned());
-    }
-    cmd.other_options(other);
-
-    let ws = cmd.exec().or_else(|_| {
-        cmd.no_deps();
-        cmd.exec()
-    })?;
-    Ok(ws)
-}
-
-fn find_ws_members(ws: &cargo_metadata::Metadata) -> Vec<cargo_metadata::Package> {
-    let workspace_members: std::collections::HashSet<_> = ws.workspace_members.iter().collect();
-    ws.packages
-        .iter()
-        .filter(|p| workspace_members.contains(&p.id))
-        .cloned()
-        .collect()
-}
-
 fn dependency_is_excluded(dependency: &Dependency, excluded_declaration_keys: &[String]) -> bool {
     excluded_declaration_keys
         .iter()
@@ -709,33 +584,6 @@ fn is_pinned_req(old_version_req: &str) -> bool {
     } else {
         false
     }
-}
-
-fn precise_version(version_req: &VersionReq) -> Option<String> {
-    version_req
-        .comparators
-        .iter()
-        .filter(|c| {
-            matches!(
-                c.op,
-                // Only ops we can determine a precise version from
-                Op::Exact | Op::GreaterEq | Op::LessEq | Op::Tilde | Op::Caret | Op::Wildcard
-            )
-        })
-        .filter_map(|c| {
-            // Only do it when full precision is specified
-            c.minor.and_then(|minor| {
-                c.patch.map(|patch| semver::Version {
-                    major: c.major,
-                    minor,
-                    patch,
-                    pre: c.pre.clone(),
-                    build: Default::default(),
-                })
-            })
-        })
-        .max()
-        .map(|v| v.to_string())
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]

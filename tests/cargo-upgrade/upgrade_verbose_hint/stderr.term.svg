@@ -1,4 +1,4 @@
-<svg width="740px" height="128px" xmlns="http://www.w3.org/2000/svg">
+<svg width="740px" height="146px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -20,13 +20,15 @@
 </tspan>
     <tspan x="10px" y="46px"><tspan>   Upgrading recursive dependencies</tspan>
 </tspan>
-    <tspan x="10px" y="64px"><tspan>     Locking 0 packages to highest compatible versions</tspan>
+    <tspan x="10px" y="64px"><tspan>    Updating `dummy-registry` index</tspan>
 </tspan>
-    <tspan x="10px" y="82px"><tspan>note: Re-run with `--verbose --verbose` to show more dependencies</tspan>
+    <tspan x="10px" y="82px"><tspan>     Locking 0 packages to highest compatible versions</tspan>
 </tspan>
-    <tspan x="10px" y="100px"><tspan>  latest: serde</tspan>
+    <tspan x="10px" y="100px"><tspan>note: Re-run with `--verbose --verbose` to show more dependencies</tspan>
 </tspan>
-    <tspan x="10px" y="118px">
+    <tspan x="10px" y="118px"><tspan>  latest: serde</tspan>
+</tspan>
+    <tspan x="10px" y="136px">
 </tspan>
   </text>
 

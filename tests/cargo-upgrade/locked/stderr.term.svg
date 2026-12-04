@@ -1,7 +1,7 @@
-<svg width="740px" height="74px" xmlns="http://www.w3.org/2000/svg">
+<svg width="1440px" height="182px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
-    .bg { background: #000000 }
+    .bg { fill: #000000 }
     .container {
       padding: 0 10px;
       line-height: 18px;
@@ -18,9 +18,21 @@
   <text xml:space="preserve" class="container fg">
     <tspan x="10px" y="28px"><tspan>    Checking cargo-list-test-fixture's dependencies</tspan>
 </tspan>
-    <tspan x="10px" y="46px"><tspan>Error: cannot upgrade due to `--locked`</tspan>
+    <tspan x="10px" y="46px"><tspan>Error: initial workspace resolution also failed: `cargo metadata` exited with an error:     Updating `dummy-registry` index</tspan>
 </tspan>
-    <tspan x="10px" y="64px">
+    <tspan x="10px" y="64px"><tspan>error: cannot create the lock file [ROOT]/case/Cargo.lock because --locked was passed to prevent this</tspan>
+</tspan>
+    <tspan x="10px" y="82px"><tspan>help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.</tspan>
+</tspan>
+    <tspan x="10px" y="100px">
+</tspan>
+    <tspan x="10px" y="118px">
+</tspan>
+    <tspan x="10px" y="136px"><tspan>Caused by:</tspan>
+</tspan>
+    <tspan x="10px" y="154px"><tspan>    cannot upgrade due to `--locked`</tspan>
+</tspan>
+    <tspan x="10px" y="172px">
 </tspan>
   </text>
 

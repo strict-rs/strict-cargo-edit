@@ -13,6 +13,7 @@
 
 mod cli;
 mod upgrade;
+mod workspace;
 
 use std::process;
 

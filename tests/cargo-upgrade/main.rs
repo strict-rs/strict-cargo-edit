@@ -26,6 +26,7 @@ mod preserve_precision_minor;
 mod preserve_precision_patch;
 mod preserves_inline_table;
 mod preserves_std_table;
+mod resolution;
 mod single_dep;
 mod skip_compatible;
 mod specified;
@@ -89,9 +90,11 @@ fn add_fake_registry_packages(alt: bool) {
 }
 
 fn add_breaking_registry_packages(alt: bool) {
-    cargo_test_support::registry::Package::new("test_breaking", "0.2.0")
-        .alternative(alt)
-        .publish();
+    for version in ["0.1.0", "0.2.0"] {
+        cargo_test_support::registry::Package::new("test_breaking", version)
+            .alternative(alt)
+            .publish();
+    }
     cargo_test_support::registry::Package::new("test_nonbreaking", "0.1.1")
         .alternative(alt)
         .publish();
@@ -220,6 +223,32 @@ fn add_op_registry_packages(alt: bool) {
 
 pub fn cargo_exe() -> &'static std::path::Path {
     snapbox::cmd::cargo_bin!("cargo-upgrade")
+}
+
+fn workspace_upgrade(project: &cargo_test_support::Project) -> snapbox::cmd::Command {
+    snapbox::cmd::Command::cargo_ui()
+        .arg("upgrade")
+        .args(["--recursive", "--incompatible", "--pinned", "--verbose"])
+        .current_dir(project.root())
+}
+
+fn all_features_metadata(project: &cargo_test_support::Project) -> snapbox::cmd::Command {
+    use cargo_test_support::TestEnvCommandExt as _;
+    snapbox::cmd::Command::new("cargo")
+        .test_env()
+        .args(["metadata", "--format-version=1", "--all-features"])
+        .current_dir(project.root())
+}
+
+fn locked_metadata(project: &cargo_test_support::Project) -> cargo_metadata::Metadata {
+    let output = all_features_metadata(project)
+        .arg("--locked")
+        .assert()
+        .success();
+    cargo_metadata::MetadataCommand::parse(
+        std::str::from_utf8(&output.get_output().stdout).unwrap(),
+    )
+    .unwrap()
 }
 
 /// Test the cargo command

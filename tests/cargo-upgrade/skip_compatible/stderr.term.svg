@@ -1,7 +1,7 @@
-<svg width="740px" height="92px" xmlns="http://www.w3.org/2000/svg">
+<svg width="740px" height="146px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
-    .bg { background: #000000 }
+    .bg { fill: #000000 }
     .container {
       padding: 0 10px;
       line-height: 18px;
@@ -20,9 +20,15 @@
 </tspan>
     <tspan x="10px" y="46px"><tspan>   Upgrading recursive dependencies</tspan>
 </tspan>
-    <tspan x="10px" y="64px"><tspan>note: Re-run with `--incompatible` to upgrade incompatible version requirements</tspan>
+    <tspan x="10px" y="64px"><tspan>    Updating `dummy-registry` index</tspan>
 </tspan>
-    <tspan x="10px" y="82px">
+    <tspan x="10px" y="82px"><tspan>     Locking 0 packages to highest compatible versions</tspan>
+</tspan>
+    <tspan x="10px" y="100px"><tspan>note: pass `--verbose` to see 1 unchanged dependencies behind latest</tspan>
+</tspan>
+    <tspan x="10px" y="118px"><tspan>note: Re-run with `--incompatible` to upgrade incompatible version requirements</tspan>
+</tspan>
+    <tspan x="10px" y="136px">
 </tspan>
   </text>
 

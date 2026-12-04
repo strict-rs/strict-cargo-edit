@@ -1,7 +1,7 @@
 <svg width="740px" height="110px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
-    .bg { background: #000000 }
+    .bg { fill: #000000 }
     .container {
       padding: 0 10px;
       line-height: 18px;
@@ -20,7 +20,7 @@
 </tspan>
     <tspan x="10px" y="46px"><tspan>====             ======= ========== ====== ======= ====        </tspan>
 </tspan>
-    <tspan x="10px" y="64px"><tspan>test_breaking    0.1     -          0.2.0  0.1     incompatible</tspan>
+    <tspan x="10px" y="64px"><tspan>test_breaking    0.1     0.1.0      0.2.0  0.1     incompatible</tspan>
 </tspan>
     <tspan x="10px" y="82px"><tspan>test_nonbreaking 0.1.0   0.1.2      0.1.2  0.1.2               </tspan>
 </tspan>

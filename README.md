@@ -52,6 +52,10 @@ e.g. `cargo upgrade -p docopt@~0.9.0 -p serde@>=0.9,<2.0`.
 This command differs from `cargo update`, which updates the dependency versions recorded in the
 local lock file (Cargo.lock).
 
+`cargo upgrade` can repair a workspace whose dependencies initially fail to resolve. After editing manifests, it resolves the workspace with all features. If that fails, the command exits with an error, reports Cargo's diagnostic, and lists the manifests it wrote. Those edits remain on disk for inspection or repair.
+
+Registry lookups and lockfile updates honor Cargo's offline setting. Set the `CARGO_NET_OFFLINE` environment variable to `true` or set `net.offline = true` in Cargo configuration. An offline upgrade requires local registry entries, package archives, and Git revisions for the selected dependencies.
+
 #### Examples
 
 ```console,ignore

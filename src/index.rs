@@ -1,9 +1,10 @@
-use tame_index::flock::FileLock;
+use tame_index::flock::{FileLock, LockOptions};
 use tame_index::krate::IndexKrate;
 
 use url::Url;
 
 use super::errors::{CargoResult, Context};
+use super::registry::RegistryConfig;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertsSource {
@@ -16,6 +17,7 @@ pub enum CertsSource {
 
 pub struct IndexCache {
     certs_source: CertsSource,
+    config: Option<RegistryConfig>,
     index: std::collections::HashMap<Url, AnyIndexCache>,
 }
 
@@ -24,6 +26,7 @@ impl IndexCache {
     pub fn new(certs_source: CertsSource) -> Self {
         Self {
             certs_source,
+            config: None,
             index: Default::default(),
         }
     }
@@ -63,9 +66,27 @@ impl IndexCache {
             .krate(name)
     }
 
+    /// Looks up a manifest's named registry using Cargo's invocation directory and network policy.
+    pub fn registry_krate(
+        &mut self,
+        registry: Option<&str>,
+        name: &str,
+    ) -> CargoResult<Option<IndexKrate>> {
+        let url = self.config()?.url(registry)?;
+        self.krate(&url, name)
+    }
+
+    fn config(&mut self) -> CargoResult<&RegistryConfig> {
+        match &mut self.config {
+            Some(config) => Ok(config),
+            slot @ None => Ok(slot.insert(RegistryConfig::load(&std::env::current_dir()?)?)),
+        }
+    }
+
     fn index<'s>(&'s mut self, registry: &Url) -> CargoResult<&'s mut AnyIndexCache> {
         if !self.index.contains_key(registry) {
-            let index = AnyIndex::open(registry, self.certs_source)?;
+            let offline = registry.scheme() != "file" && self.config()?.offline()?;
+            let index = AnyIndex::open(registry, self.certs_source, offline)?;
             let index = AnyIndexCache::new(index);
             self.index.insert(registry.clone(), index);
         }
@@ -118,25 +139,48 @@ impl AnyIndexCache {
 
 enum AnyIndex {
     Local(LocalIndex),
+    Cached(tame_index::SparseIndex),
     Remote(RemoteIndex),
 }
 
 impl AnyIndex {
-    fn open(url: &Url, certs_source: CertsSource) -> CargoResult<Self> {
+    fn open(url: &Url, certs_source: CertsSource, offline: bool) -> CargoResult<Self> {
         if url.scheme() == "file" {
             LocalIndex::open(url)
                 .map(Self::Local)
                 .with_context(|| format!("invalid local registry {url:?}"))
         } else {
-            RemoteIndex::open(url, certs_source)
-                .map(Self::Remote)
-                .with_context(|| format!("invalid registry {url:?}"))
+            let location = tame_index::IndexUrl::NonCratesIo(url.as_str().into());
+            let index = tame_index::SparseIndex::new(tame_index::IndexLocation::new(location))
+                .with_context(|| format!("invalid registry {url:?}"))?;
+            if offline {
+                Ok(Self::Cached(index))
+            } else {
+                Ok(Self::Remote(RemoteIndex::new(index, certs_source)))
+            }
         }
     }
 
     fn krate(&mut self, name: &str) -> CargoResult<Option<IndexKrate>> {
         match self {
             Self::Local(index) => index.krate(name),
+            Self::Cached(index) => {
+                let lock = LockOptions::cargo_package_lock(None)?
+                    .shared()
+                    .lock(|_| None)
+                    .with_context(|| {
+                        format!("could not read the offline index cache for `{name}`")
+                    })?;
+                let entry = index
+                    .cached_krate(name.try_into()?, &lock)?
+                    .with_context(|| {
+                        format!(
+                            "no cached index entry for `{name}` in {} while offline",
+                            index.url()
+                        )
+                    })?;
+                Ok(Some(entry.deserialize()?))
+            }
             Self::Remote(index) => index.krate(name),
         }
     }
@@ -176,12 +220,8 @@ struct RemoteIndex {
 }
 
 impl RemoteIndex {
-    fn open(url: &Url, certs_source: CertsSource) -> CargoResult<Self> {
-        log::trace!("opening index entry for {url}");
-        let url = url.to_string();
-        let url = tame_index::IndexUrl::NonCratesIo(std::borrow::Cow::Owned(url));
-        let index = tame_index::SparseIndex::new(tame_index::IndexLocation::new(url))?;
-
+    fn new(index: tame_index::SparseIndex, certs_source: CertsSource) -> Self {
+        log::trace!("opening index entry for {}", index.url());
         let client = ureq::Agent::config_builder()
             // tame_index handles HTTP status codes internally
             .http_status_as_error(false)
@@ -199,12 +239,12 @@ impl RemoteIndex {
 
         let lock = FileLock::unlocked();
 
-        Ok(Self {
+        Self {
             index,
             client,
             lock,
             etag_cache: Default::default(),
-        })
+        }
     }
 
     fn krate(&mut self, name: &str) -> CargoResult<Option<IndexKrate>> {
