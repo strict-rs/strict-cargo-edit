@@ -12,13 +12,14 @@ pub fn registry_url(manifest_path: &Path, registry: Option<&str>) -> CargoResult
     let dir = manifest_path
         .parent()
         .context("missing manifest directory")?;
-    RegistryConfig::load(dir)?.url(registry)
+    RegistryConfig::load_with_home(dir, home::cargo_home()?)?.url(registry)
 }
 
 #[derive(Default)]
 pub(crate) struct RegistryConfig {
     sources: HashMap<String, Source>,
     offline: Option<bool>,
+    lockfile_path: Option<PathBuf>,
 }
 
 impl RegistryConfig {
@@ -57,11 +58,15 @@ impl RegistryConfig {
     }
 
     pub(crate) fn load(dir: &Path) -> CargoResult<Self> {
+        Self::load_with_home(dir, home::cargo_home_with_cwd(dir)?)
+    }
+
+    fn load_with_home(dir: &Path, cargo_home: PathBuf) -> CargoResult<Self> {
         let mut config = Self::default();
         let dirs = dir
             .ancestors()
             .map(|p| p.join(".cargo"))
-            .chain([home::cargo_home()?]);
+            .chain([cargo_home]);
         for dir in dirs {
             // Cargo prefers the extensionless file when both are present.
             let path = [dir.join("config"), dir.join("config.toml")]
@@ -72,6 +77,14 @@ impl RegistryConfig {
             }
         }
         Ok(config)
+    }
+
+    #[cfg(feature = "upgrade-driver")]
+    pub(crate) fn lockfile_path(&self, dir: &Path, workspace: &Path) -> PathBuf {
+        std::env::var_os("CARGO_RESOLVER_LOCKFILE_PATH")
+            .map(|path| dir.join(path))
+            .or_else(|| self.lockfile_path.clone())
+            .unwrap_or_else(|| workspace.join("Cargo.lock"))
     }
 
     fn read_file(&mut self, path: &Path, parents: &mut Vec<PathBuf>) -> CargoResult<()> {
@@ -87,6 +100,13 @@ impl RegistryConfig {
             .with_context(|| format!("invalid cargo config at {}", path.display()))?;
         // Visit the highest precedence values first: this file, then its includes in reverse order.
         self.offline = self.offline.or(file.net.offline);
+        if self.lockfile_path.is_none()
+            && let Some(lockfile) = file.resolver.lockfile_path
+        {
+            // Cargo resolves file-defined paths two levels above the defining config file.
+            let root = path.parent().and_then(Path::parent).unwrap_or(path);
+            self.lockfile_path = Some(root.join(lockfile));
+        }
         for (key, value) in file.registries {
             let merged = self.sources.entry(key).or_default();
             if merged.registry.is_none() {
@@ -135,6 +155,8 @@ struct ConfigFile {
     #[serde(default)]
     net: Net,
     #[serde(default)]
+    resolver: Resolver,
+    #[serde(default)]
     registries: HashMap<String, Registry>,
     #[serde(default)]
     source: HashMap<String, Source>,
@@ -154,6 +176,12 @@ enum Include {
 #[derive(Default, Deserialize)]
 struct Net {
     offline: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+struct Resolver {
+    #[serde(rename = "lockfile-path")]
+    lockfile_path: Option<PathBuf>,
 }
 
 #[derive(Default, Debug, Deserialize)]

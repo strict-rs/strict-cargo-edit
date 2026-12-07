@@ -12,17 +12,11 @@
 )]
 
 mod cli;
-mod upgrade;
-mod workspace;
 
 use std::process;
 
-use clap::Parser;
-
 fn main() {
-    let args = cli::Command::parse();
-
-    if let Err(err) = args.exec() {
+    if let Err(err) = cli::exec() {
         eprintln!("Error: {err:?}");
 
         process::exit(1);

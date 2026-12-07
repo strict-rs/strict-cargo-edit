@@ -29,6 +29,9 @@ mod index;
 mod manifest;
 mod metadata;
 mod registry;
+#[cfg(feature = "upgrade-driver")]
+#[doc(hidden)]
+pub mod upgrade;
 mod util;
 mod version;
 

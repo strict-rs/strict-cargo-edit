@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use tame_index::flock::{FileLock, LockOptions};
 use tame_index::krate::IndexKrate;
 
@@ -19,6 +21,7 @@ pub struct IndexCache {
     certs_source: CertsSource,
     config: Option<RegistryConfig>,
     index: std::collections::HashMap<Url, AnyIndexCache>,
+    directory: Option<PathBuf>,
 }
 
 impl IndexCache {
@@ -28,6 +31,15 @@ impl IndexCache {
             certs_source,
             config: None,
             index: Default::default(),
+            directory: None,
+        }
+    }
+
+    #[cfg(feature = "upgrade-driver")]
+    pub(crate) fn in_dir(certs_source: CertsSource, directory: &Path) -> Self {
+        Self {
+            directory: Some(directory.to_owned()),
+            ..Self::new(certs_source)
         }
     }
 
@@ -79,14 +91,25 @@ impl IndexCache {
     fn config(&mut self) -> CargoResult<&RegistryConfig> {
         match &mut self.config {
             Some(config) => Ok(config),
-            slot @ None => Ok(slot.insert(RegistryConfig::load(&std::env::current_dir()?)?)),
+            slot @ None => {
+                let directory = match &self.directory {
+                    Some(directory) => directory.clone(),
+                    None => std::env::current_dir()?,
+                };
+                Ok(slot.insert(RegistryConfig::load(&directory)?))
+            }
         }
     }
 
     fn index<'s>(&'s mut self, registry: &Url) -> CargoResult<&'s mut AnyIndexCache> {
         if !self.index.contains_key(registry) {
             let offline = registry.scheme() != "file" && self.config()?.offline()?;
-            let index = AnyIndex::open(registry, self.certs_source, offline)?;
+            let index = AnyIndex::open(
+                registry,
+                self.certs_source,
+                offline,
+                self.directory.as_deref(),
+            )?;
             let index = AnyIndexCache::new(index);
             self.index.insert(registry.clone(), index);
         }
@@ -139,22 +162,39 @@ impl AnyIndexCache {
 
 enum AnyIndex {
     Local(LocalIndex),
-    Cached(tame_index::SparseIndex),
+    Cached(tame_index::SparseIndex, Option<tame_index::PathBuf>),
     Remote(RemoteIndex),
 }
 
 impl AnyIndex {
-    fn open(url: &Url, certs_source: CertsSource, offline: bool) -> CargoResult<Self> {
+    fn open(
+        url: &Url,
+        certs_source: CertsSource,
+        offline: bool,
+        directory: Option<&Path>,
+    ) -> CargoResult<Self> {
         if url.scheme() == "file" {
             LocalIndex::open(url)
                 .map(Self::Local)
                 .with_context(|| format!("invalid local registry {url:?}"))
         } else {
             let location = tame_index::IndexUrl::NonCratesIo(url.as_str().into());
-            let index = tame_index::SparseIndex::new(tame_index::IndexLocation::new(location))
+            let mut location = tame_index::IndexLocation::new(location);
+            let cargo_home = if let Some(dir) = directory {
+                let cargo_home = home::cargo_home_with_cwd(dir)?;
+                let cargo_home = tame_index::PathBuf::from_path_buf(cargo_home)
+                    .map_err(|path| anyhow::format_err!("invalid Cargo cache path {path:?}"))?;
+                let dir = tame_index::Path::from_path(dir)
+                    .context("Cargo invocation directory is not UTF-8")?;
+                location.cargo_version = Some(tame_index::utils::cargo_version(Some(dir))?);
+                Some(cargo_home)
+            } else {
+                None
+            };
+            let index = tame_index::SparseIndex::new(location.with_root(cargo_home.clone()))
                 .with_context(|| format!("invalid registry {url:?}"))?;
             if offline {
-                Ok(Self::Cached(index))
+                Ok(Self::Cached(index, cargo_home))
             } else {
                 Ok(Self::Remote(RemoteIndex::new(index, certs_source)))
             }
@@ -164,8 +204,8 @@ impl AnyIndex {
     fn krate(&mut self, name: &str) -> CargoResult<Option<IndexKrate>> {
         match self {
             Self::Local(index) => index.krate(name),
-            Self::Cached(index) => {
-                let lock = LockOptions::cargo_package_lock(None)?
+            Self::Cached(index, cargo_home) => {
+                let lock = LockOptions::cargo_package_lock(cargo_home.clone())?
                     .shared()
                     .lock(|_| None)
                     .with_context(|| {

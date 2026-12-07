@@ -27,7 +27,17 @@ pub(crate) fn colorize_stdout() -> ColorChoice {
 pub fn shell_print(status: &str, message: &str, color: Color, justified: bool) -> CargoResult<()> {
     let color_choice = colorize_stderr();
     let mut output = StandardStream::stderr(color_choice);
+    write_status(&mut output, status, message, color, justified)
+        .with_context(|| "Failed to write message")
+}
 
+pub(crate) fn write_status(
+    output: &mut impl WriteColor,
+    status: &str,
+    message: &str,
+    color: Color,
+    justified: bool,
+) -> std::io::Result<()> {
     output.set_color(ColorSpec::new().set_fg(Some(color)).set_bold(true))?;
     if justified {
         write!(output, "{status:>12}")?;
@@ -38,9 +48,7 @@ pub fn shell_print(status: &str, message: &str, color: Color, justified: bool) -
     }
     output.reset()?;
 
-    writeln!(output, " {message}").with_context(|| "Failed to write message")?;
-
-    Ok(())
+    writeln!(output, " {message}")
 }
 
 /// Print a styled action message.

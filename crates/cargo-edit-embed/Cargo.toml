@@ -1,0 +1,20 @@
+[package]
+name = "cargo-edit-embed"
+version = "0.1.0"
+description = "Run cargo upgrade from Rust applications"
+license = "MIT OR Apache-2.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[dependencies]
+cargo-edit = { path = "../..", default-features = false, features = ["upgrade-driver"] }
+termcolor = "1.4.1"
+
+[dev-dependencies]
+cargo-test-support = "0.11.6"
+dunce = "1.0"
+env_logger = "0.11.12"
+snapbox = { version = "1.2.2", features = ["cmd", "path"] }
+cargo_metadata = "0.23.1"
+toml_edit = "0.25.21"

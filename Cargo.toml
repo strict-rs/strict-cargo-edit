@@ -18,6 +18,9 @@ license = "MIT OR Apache-2.0"
 edition = "2024"
 rust-version = "1.97"
 
+[workspace]
+members = ["crates/cargo-edit-embed"]
+
 [package.metadata.release]
 pre-release-replacements = [
   {file="CHANGELOG.md", search="Unreleased", replace="{{version}}", min=1},
@@ -55,15 +58,15 @@ home = "0.5.12"
 serde = "1.0.229"
 serde_derive = "1.0.229"
 clap = { version = "4.6.10", features = ["derive", "wrap_help"], optional = true }
-clap-cargo = "0.19.1"
+clap-cargo = { version = "0.19.1", optional = true }
 termcolor = "1.4.1"
 toml = "1.2.3"
 toml_edit = "0.25.21"
 indexmap = "2"
 url = "2.5.9"
 pathdiff = "0.2"
-env_logger = "0.11.12"
-clap-verbosity-flag = "3.0.4"
+env_logger = { version = "0.11.12", optional = true }
+clap-verbosity-flag = { version = "3.0.4", optional = true }
 log = "0.4.35"
 ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls", "rustls-webpki-roots"] }
 
@@ -85,8 +88,9 @@ default = [
 ]
 add = ["cli"]
 rm = ["cli"]
-upgrade = ["cli"]
-set-version = ["cli"]
+upgrade = ["cli", "upgrade-driver", "dep:env_logger"]
+upgrade-driver = ["clap", "dep:clap-cargo", "dep:clap-verbosity-flag"]
+set-version = ["cli", "dep:clap-cargo", "dep:clap-verbosity-flag", "dep:env_logger"]
 cli = ["color", "clap"]
 color = ["concolor-control/auto"]
 test-external-apis = []
