@@ -1,13 +1,17 @@
-# Expose `cargo upgrade` as a Rust library operation
+# Expose `cargo upgrade` through a separate `cargo-edit-embed` crate
 
-Move the upgrade implementation into `cargo_edit::upgrade` and have the binary call it. The library owns dependency selection, manifest edits, Cargo resolution, and the resulting diagnostics. Callers choose their targets and exclusion keys and own any additional maintenance steps.
+Add `crates/cargo-edit-embed` as a library-only workspace member. Embedding applications depend on `cargo-edit-embed`, which depends on `cargo-edit`. The existing `cargo-edit` package continues to ship `cargo-upgrade` and its other binaries under their current names, features, and install commands.
+
+## Crate boundary and upstream maintenance
+
+- **`cargo-edit` owns the upgrade algorithm.** Extract the existing binary-private command into one callable driver behind an `upgrade-driver` feature. The existing `upgrade` feature enables it. Both entry points use the same Clap grammar, workspace discovery, dependency selection, manifest edits, and targeted Cargo updates.
+- **`cargo-edit-embed` owns the public embedding API.** It depends on the checkout's `cargo-edit` package with `default-features = false` and `features = ["upgrade-driver"]`. Put the public request builders, caller I/O, report aggregation, combined and separate write views, documentation, and consumer tests in this crate.
+- Keep the existing upgrade code recognizable during extraction. Make the driver callable, pass invocation context and output explicitly, and expose native decisions, writes, and failures where they occur. Reconcile upstream algorithm changes in the shared driver so both entry points receive them.
 
 ## Public API
 
-Keep the package name `cargo-edit`. Expose the operation with `default-features = false`.
-
 ```rust
-use cargo_edit::upgrade::{self, UpgradeRequest};
+use cargo_edit_embed::upgrade::{self, UpgradeRequest};
 
 let request = UpgradeRequest::in_dir(repository_root)
     .manifest_path("Cargo.toml")
@@ -16,26 +20,24 @@ let request = UpgradeRequest::in_dir(repository_root)
     .pinned(true)
     .exclude(declaration_keys);
 
-let result = upgrade::run(&request);
+let report = upgrade::run(&request)?;
 ```
 
-`run` returns `Result<UpgradeReport, UpgradeError>` and `UpgradeError::report()` exposes the partial report. Support the existing compatible-upgrade policy, package selectors, Rust-version policy, dry run, and locked mode. An omitted recursive setting follows the compatible-upgrade setting.
+- Support typed settings and the `OsString` arguments following `cargo upgrade`. Feed explicitly supplied settings and the manifest path through the command's existing fallible parser once. It owns defaults, repeated exclusions, conflicts, and validation. A newly merged upstream flag is usable through the argument API. Help and version return successful informational reports before workspace discovery.
+- `run(&request)` is silent and returns `Result<UpgradeReport, UpgradeError>`. `run_with_observer` delivers live typed events. `run_with_io` accepts caller-owned stdout and stderr writers, per-stream terminal capabilities for automatic color, and an optional observer. Reuse the CLI renderer for tables, warnings, and Cargo output. The binary owns global logger initialization and process exit.
+- `report.writes().all()` returns each confirmed path once, tagged by kind. `manifests()` and `lockfile()` expose separate views of the same evidence. `UpgradeError::report()` makes all three available after failure.
 
-## Writes and diagnostics
+## Execution and error handling
 
-- Return each confirmed path once from `report.writes().all()`, tagged as a manifest or lockfile. Provide separate `manifests()` and `lockfile()` views of the same evidence on success and failure.
-- Record completed manifest writes immediately. Locate the workspace lockfile before initial write-capable metadata, honoring Cargo's configured lockfile path, environment override, and relative path rules. Observe creation and content changes across resolution and update commands, including failed exits. Preserve observation errors alongside the outcome.
-- Return matchable failures for manifests, registry access, locked mode, missing selectors, resolution, and precise, Git, or recursive updates. Keep original Cargo resolution errors through workspace-only discovery and later failures. Preserve package IDs, launch errors, exit status, and captured streams for Cargo updates. Report declaration keys and underlying package names independently.
-
-## Execution and CLI compatibility
-
-- Use the explicit invocation directory for relative manifest paths, Cargo child processes, registry configuration, and cache lookup. The CLI supplies its actual invocation directory.
-- Keep logger setup, color, verbosity, and terminal rendering in the binary. Provide `run_with_observer` for live typed events. The ordinary library operation can be called repeatedly and does not write to the terminal or change the caller's working directory.
-- Preserve repair through workspace-only discovery and manifest-key exclusions. Trigger post-edit resolution and targeted updates only after actual manifest writes. Require full all-features resolution after edits and preserve completed writes on subsequent failure.
+- Resolve relative manifest paths, Cargo configuration, registry caches, and child commands from the explicit invocation directory. Repeated calls preserve the host working directory and logger. Call the linked upgrade driver directly and use native Cargo for workspace discovery, resolution, and lockfile updates.
+- Record successful manifest writes immediately. Locate the effective lockfile before the first write-capable metadata call, honoring `resolver.lockfile-path`, `CARGO_RESOLVER_LOCKFILE_PATH`, and Cargo's relative-path rules. Observe creation or changed contents across Cargo commands, including failed exits. Preserve observation errors alongside the operation result. **Only an actual manifest edit triggers post-edit resolution and targeted updates.**
+- Preserve declaration-key exclusions, native package identity for registry and lockfile work, workspace-only discovery for repairable manifests, and full all-features resolution after edits. Return matchable errors for input, selection, registry access, manifest operations, locked mode, resolution, child execution, and output failures. Retain initial and subsequent Cargo causes, targeted package IDs, exit status, captured streams, and completed writes. Embedding applications own exclusion inventories and any independent follow-up updates.
 
 ## Acceptance
 
-1. Exercise the public API against the renamed-dependency fixture. Excluding `rkyv07` preserves its exact pin, feature, and inheritance while `rkyv` and `itoa` advance. Excluding `rkyv` protects only the canonical declaration. Verify the graph with Cargo.
-2. Assert both write views for multiple manifests, lockfile-only creation, an alternate lockfile, and a no-op. Match typed causes for post-edit resolution and nested update failures and compare reported writes with disk.
-3. Call the API twice in one host with different invocation directories and install the host's logger between calls. Check the working directory during callbacks and verify per-invocation registry and offline configuration.
-4. Compile the library usage example and run `cargo test --no-default-features --test upgrade_api`, the CLI suite, the workspace each-feature matrix, and the repository's pinned Clippy gate.
+1. Compare the existing CLI and the new crate on independent copies of the same fixtures. Check the resulting manifests and resolved graph for alias-only and canonical-only exclusions, including the exact `rkyv07` pin, feature, and member inheritance. Exercise typed input and raw CLI arguments.
+2. Verify combined and separate write views for multiple manifests, lockfile-only creation, a configured or environment-overridden lockfile, a no-op, and dry run. Force post-edit resolution, nested Git update, and caller-writer failures. Match the native causes and compare reported paths with disk.
+3. Run a consumer that depends only on `cargo-edit-embed` against two invocation directories in one process, with `cargo-upgrade` unavailable. Install the host logger between calls, check the working directory during callbacks, and exercise distinct registry and offline configurations. Verify silent mode, captured CLI output, and help, version, and invalid arguments outside a workspace.
+4. Run `cargo fmt --all`, the new crate's tests and doctests with default features disabled, the existing `cargo-upgrade` CLI suite, `cargo hack test --each-feature --workspace`, and the repository's pinned Clippy gate. Build `cargo-upgrade` from `cargo-edit` with its existing `upgrade` feature to verify the package boundary.
+
+Cross-reference these acceptance items with the implemented entry points, named tests, and actual gate outcomes at handoff.
