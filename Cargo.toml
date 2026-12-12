@@ -1,6 +1,7 @@
 [package]
 name = "cargo-edit"
-version = "0.13.14"
+version = "0.13.16"
+publish = ["strict"]
 description = "Cargo commands for modifying a `Cargo.toml` file.."
 categories = [
     "development-tools",

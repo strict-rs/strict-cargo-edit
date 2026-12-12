@@ -37,6 +37,13 @@ impl Workspace {
         command
     }
 
+    /// Ask Cargo to refresh authenticated index entries without committing a new resolution.
+    pub(super) fn index_refresh(&self) -> Command {
+        let mut command = self.command("update");
+        command.arg("--dry-run");
+        command
+    }
+
     fn metadata_command(&self, locked: bool) -> MetadataCommand {
         let mut command = MetadataCommand::new();
         command.current_dir(&self.directory);

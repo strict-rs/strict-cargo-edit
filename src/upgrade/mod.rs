@@ -100,7 +100,11 @@ fn upgrade_manifests(
     report: &mut ExecutionReport,
     observer: &mut impl FnMut(UpgradeEvent<'_>) -> io::Result<()>,
 ) -> Result<(), Failure> {
-    let mut index = IndexCache::in_dir(CertsSource::Native, &workspace.directory);
+    let mut index = IndexCache::in_dir(
+        CertsSource::Native,
+        &workspace.directory,
+        workspace.index_refresh(),
+    );
     let root_manifest_path = metadata.workspace_root.as_std_path().join("Cargo.toml");
     let manifests = metadata.workspace_packages();
     let mut manifests = manifests

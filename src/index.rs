@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use tame_index::flock::{FileLock, LockOptions};
 use tame_index::krate::IndexKrate;
@@ -22,6 +23,8 @@ pub struct IndexCache {
     config: Option<RegistryConfig>,
     index: std::collections::HashMap<Url, AnyIndexCache>,
     directory: Option<PathBuf>,
+    // One Cargo invocation refreshes every authenticated registry in the selected workspace.
+    authenticated_refresh: Option<Command>,
 }
 
 impl IndexCache {
@@ -32,13 +35,15 @@ impl IndexCache {
             config: None,
             index: Default::default(),
             directory: None,
+            authenticated_refresh: None,
         }
     }
 
     #[cfg(feature = "upgrade-driver")]
-    pub(crate) fn in_dir(certs_source: CertsSource, directory: &Path) -> Self {
+    pub(crate) fn in_dir(certs_source: CertsSource, directory: &Path, refresh: Command) -> Self {
         Self {
             directory: Some(directory.to_owned()),
+            authenticated_refresh: Some(refresh),
             ..Self::new(certs_source)
         }
     }
@@ -109,6 +114,7 @@ impl IndexCache {
                 self.certs_source,
                 offline,
                 self.directory.as_deref(),
+                &mut self.authenticated_refresh,
             )?;
             let index = AnyIndexCache::new(index);
             self.index.insert(registry.clone(), index);
@@ -162,7 +168,11 @@ impl AnyIndexCache {
 
 enum AnyIndex {
     Local(LocalIndex),
-    Cached(tame_index::SparseIndex, Option<tame_index::PathBuf>),
+    Cached {
+        index: tame_index::SparseIndex,
+        cargo_home: Option<tame_index::PathBuf>,
+        offline: bool,
+    },
     Remote(RemoteIndex),
 }
 
@@ -172,6 +182,7 @@ impl AnyIndex {
         certs_source: CertsSource,
         offline: bool,
         directory: Option<&Path>,
+        authenticated_refresh: &mut Option<Command>,
     ) -> CargoResult<Self> {
         if url.scheme() == "file" {
             LocalIndex::open(url)
@@ -193,29 +204,59 @@ impl AnyIndex {
             };
             let index = tame_index::SparseIndex::new(location.with_root(cargo_home.clone()))
                 .with_context(|| format!("invalid registry {url:?}"))?;
-            if offline {
-                Ok(Self::Cached(index, cargo_home))
-            } else {
-                Ok(Self::Remote(RemoteIndex::new(index, certs_source)))
+            // Discovery has already loaded the registry configuration through Cargo. Never
+            // copy a credential into an HTTP client or send a token to a redirected URL.
+            let authenticated = directory.is_some()
+                && index
+                    .index_config()
+                    .is_ok_and(|config| config.auth_required);
+            if !offline && !authenticated {
+                return Ok(Self::Remote(RemoteIndex::new(index, certs_source)));
             }
+            if !offline && let Some(command) = authenticated_refresh.as_mut() {
+                let output = command
+                    .output()
+                    .context("could not refresh the authenticated Cargo index")?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "Cargo could not refresh the authenticated index ({}): {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                *authenticated_refresh = None;
+            }
+            Ok(Self::Cached {
+                index,
+                cargo_home,
+                offline,
+            })
         }
     }
 
     fn krate(&mut self, name: &str) -> CargoResult<Option<IndexKrate>> {
         match self {
             Self::Local(index) => index.krate(name),
-            Self::Cached(index, cargo_home) => {
+            Self::Cached {
+                index,
+                cargo_home,
+                offline,
+            } => {
+                let mode = if *offline {
+                    "while offline"
+                } else {
+                    "after Cargo's authenticated refresh"
+                };
                 let lock = LockOptions::cargo_package_lock(cargo_home.clone())?
                     .shared()
                     .lock(|_| None)
                     .with_context(|| {
-                        format!("could not read the offline index cache for `{name}`")
+                        format!("could not read the index cache for `{name}` {mode}")
                     })?;
                 let entry = index
                     .cached_krate(name.try_into()?, &lock)?
                     .with_context(|| {
                         format!(
-                            "no cached index entry for `{name}` in {} while offline",
+                            "no cached index entry for `{name}` in {} {mode}",
                             index.url()
                         )
                     })?;

@@ -20,6 +20,50 @@ fn publish_dependencies() {
     Package::new("gg-alloc", "1.0.0").publish();
 }
 
+fn private_registry_project(builder: RegistryBuilder) -> (TestRegistry, Project) {
+    let registry = builder
+        .alternative()
+        .http_index()
+        .credential_provider(&["cargo:token"])
+        .auth_required()
+        .build();
+    Package::new("itoa", "1.0.14").alternative(true).publish();
+    let project = project();
+    project.change_file(
+        "Cargo.toml",
+        "[package]\nname='graph-user'\nversion='0.1.0'\nedition='2024'\n[lib]\npath='lib.rs'\n[dependencies]\nitoa={version='=1.0.14',registry='alternative'}\n",
+    );
+    (registry, project)
+}
+
+#[cargo_test]
+fn authenticated_sparse_upgrades_refresh_a_locked_version_through_cargo() {
+    let (_registry, project) = private_registry_project(RegistryBuilder::new());
+    all_features_metadata(&project).assert().success();
+    let original_lock = project.read_file("Cargo.lock");
+    Package::new("itoa", "1.0.15").alternative(true).publish();
+    workspace_upgrade(&project)
+        .arg("--dry-run")
+        .assert()
+        .success();
+    assert_eq!(original_lock, project.read_file("Cargo.lock"));
+    workspace_upgrade(&project).assert().success();
+    let metadata = locked_metadata(&project);
+    assert!(metadata.packages.iter().any(|package| {
+        package.name.as_str() == "itoa" && package.version.to_string() == "1.0.15"
+    }));
+}
+
+#[cargo_test]
+fn missing_private_registry_credentials_preserve_the_manifest() {
+    let (_registry, project) =
+        private_registry_project(RegistryBuilder::new().no_configure_token());
+    let original = project.read_file("Cargo.toml");
+    workspace_upgrade(&project).assert().failure();
+    assert_eq!(original, project.read_file("Cargo.toml"));
+    assert!(!project.root().join("Cargo.lock").exists());
+}
+
 fn with_git_feature(feature: &str) -> Project {
     let dep = git::new("git-dep", git_package);
     workspace_with_git(&dep, feature)

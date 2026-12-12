@@ -222,7 +222,9 @@ impl fmt::Display for Failure {
             Self::Manifest { path, stage, .. } => {
                 write!(f, "manifest {stage:?} failed for {}", path.display())
             }
-            Self::Registry { package, .. } => write!(f, "registry lookup failed for {package}"),
+            Self::Registry {
+                package, source, ..
+            } => write!(f, "registry lookup failed for {package}: {source:#}"),
             Self::Locked => f.write_str("cannot upgrade due to `--locked`"),
             Self::Metadata {
                 stage: MetadataStage::EditedResolution,
