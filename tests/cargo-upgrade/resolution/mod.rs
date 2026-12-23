@@ -71,7 +71,7 @@ fn with_git_feature(feature: &str) -> Project {
 
 fn git_package(builder: ProjectBuilder) -> ProjectBuilder {
     builder
-        .file("Cargo.toml", include_str!("git/Cargo.toml"))
+        .file("Cargo.toml", include_str!("git.toml"))
         .file("src/lib.rs", "")
 }
 

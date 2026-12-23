@@ -1,0 +1,12 @@
+schema-version = "0.4.2"
+
+[template]
+id = "rust-template"
+
+[template.source]
+kind = "git"
+url = "https://github.com/takumi-earth/rust-template.git"
+branch = "main"
+
+[repository]
+stage = "upgrade"

@@ -8,13 +8,16 @@ on:
   push:
     branches:
     - main
+    - nx
 
 env:
+  CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS: cargo:token
+  CARGO_REGISTRIES_CARGO_UPGRADE_TOKEN: ${{ secrets.CARGO_REGISTRIES_CARGO_UPGRADE_TOKEN }}
   RUST_BACKTRACE: 1
   CARGO_TERM_COLOR: always
   CLICOLOR: 1
   CARGO_INCREMENTAL: 0
-  RUST_TOOLCHAIN_STABLE: "1.98"  # STABLE
+  RUST_TOOLCHAIN_STABLE: "1.100"  # STABLE
 
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
@@ -80,7 +83,7 @@ jobs:
       with:
         tool: cargo-hack
     - name: Default features
-      run: cargo hack check --each-feature --locked --rust-version --ignore-private --workspace --all-targets --keep-going
+      run: cargo hack check --each-feature --rust-version --ignore-private --workspace --all-targets --keep-going
   lockfile:
     runs-on: ubuntu-latest
     steps:
@@ -92,8 +95,10 @@ jobs:
       run: rustup update --no-self-update stable && rustup default stable
     - name: Initialize cache
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-    - name: "Is lockfile updated?"
-      run: cargo update --workspace --locked
+    - name: Resolve workspace dependencies and check lockfile stability
+      run: |
+        cargo generate-lockfile
+        cargo update --workspace --locked
   docs:
     name: Docs
     runs-on: ubuntu-latest

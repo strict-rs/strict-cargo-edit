@@ -16,10 +16,10 @@ Currently available subcommands:
 
 <a href="https://repology.org/project/cargo-edit/versions"><img align="right" src="https://repology.org/badge/vertical-allrepos/cargo-edit.svg" alt="Packaging status"></a>
 
-Ensure that you have a fairly recent version of rust/cargo installed. On Ubuntu you would also need to install `libssl-dev` and `pkg-config` packages.
+The upgrade build and its embedded driver require Rust `1.100` or newer. On Ubuntu, install `libssl-dev` and `pkg-config` as well. With the `cargo-upgrade` registry configured, install the fork from that registry.
 
 ```console,ignore
-$ cargo install cargo-edit
+$ cargo install --registry cargo-upgrade cargo-edit
 ```
 
 (Please check [`cargo`'s documentation](http://doc.crates.io/) to learn how `cargo install` works and how to set up your system so it finds binaries installed by `cargo`.)

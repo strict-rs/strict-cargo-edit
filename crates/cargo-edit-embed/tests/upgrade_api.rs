@@ -11,12 +11,19 @@ use cargo_edit_embed::upgrade::{
 };
 use cargo_test_support::prelude::*;
 use cargo_test_support::registry::{self, Package, RegistryBuilder};
-use cargo_test_support::{Project, git, paths};
+use cargo_test_support::{Project, git, paths, project};
 use toml_edit::{Array, DocumentMut, InlineTable, value};
 
-fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/cargo-upgrade/exclude_declaration_keys/pinned")
+// Cargo omits nested packages from the archive. Materialize each host's workspace
+// from package-local inputs so the same tests can run against the published driver.
+fn fixture_at(directory: &str) -> Project {
+    project()
+        .at(directory)
+        .file("Cargo.toml", include_str!("fixtures/workspace.toml"))
+        .file("lib.rs", "")
+        .file("legacy/Cargo.toml", include_str!("fixtures/legacy.toml"))
+        .file("legacy/lib.rs", "")
+        .build()
 }
 
 fn publish_packages() {
@@ -47,9 +54,8 @@ fn host(case: &str, project: &Project) -> snapbox::cmd::Command {
 fn typed_and_raw_requests_match_the_cli_fixtures_in_one_host() {
     registry::init();
     publish_packages();
-    let first = Project::from_template(fixture());
-    let second = paths::root().join("second");
-    snapbox::dir::copy_template(fixture(), &second).unwrap();
+    let first = fixture_at("case");
+    let second = fixture_at("second").root();
     let mut manifest = read_manifest(&second.join("Cargo.toml"));
     manifest["workspace"]["dependencies"]["rkyv07"]["features"] =
         value(Array::from_iter(["alloc"]));
@@ -80,7 +86,7 @@ fn typed_and_raw_requests_match_the_cli_fixtures_in_one_host() {
 fn reports_a_configured_lockfile_and_obeys_the_env_override() {
     registry::init();
     publish_packages();
-    let project = Project::from_template(fixture());
+    let project = fixture_at("case");
     project.change_file(
         ".cargo/config.toml",
         "[resolver]\nlockfile-path = 'configured/Cargo.lock'\n",
@@ -96,9 +102,7 @@ fn reports_a_configured_lockfile_and_obeys_the_env_override() {
 fn exposes_retained_writes_after_a_native_resolution_error() {
     registry::init();
     publish_packages();
-    host("resolution", &Project::from_template(fixture()))
-        .assert()
-        .success();
+    host("resolution", &fixture_at("case")).assert().success();
 }
 
 #[cargo_test]
@@ -107,13 +111,10 @@ fn exposes_the_failed_update_with_its_native_output() {
     publish_packages();
     let (dependency, repo) = git::new_repo("embed-git", |builder| {
         builder
-            .file(
-                "Cargo.toml",
-                include_str!("../../../tests/cargo-upgrade/resolution/git/Cargo.toml"),
-            )
+            .file("Cargo.toml", include_str!("fixtures/git.toml"))
             .file("src/lib.rs", "")
     });
-    let project = Project::from_template(fixture());
+    let project = fixture_at("case");
     let mut manifest = read_manifest(&project.root().join("Cargo.toml"));
     let mut dep = InlineTable::new();
     dep.insert("git", dependency.url().as_str().into());
@@ -137,9 +138,45 @@ fn exposes_the_failed_update_with_its_native_output() {
 fn caller_writer_failure_retains_earlier_writes() {
     registry::init();
     publish_packages();
-    host("writer", &Project::from_template(fixture()))
+    host("writer", &fixture_at("case")).assert().success();
+}
+
+#[cargo_test]
+fn private_registry_checks_credentials_before_editing_the_pinned_requirement() {
+    let _registry = RegistryBuilder::new()
+        .alternative()
+        .http_index()
+        .credential_provider(&["cargo:token"])
+        .auth_required()
+        .build();
+    Package::new("itoa", "1.0.14").alternative(true).publish();
+    let consumer = project()
+        .file("Cargo.toml", include_str!("fixtures/registry.toml"))
+        .file("src/lib.rs", "")
+        .build();
+    let original = consumer.read_file("Cargo.toml");
+    host("denied", &consumer)
+        .env(
+            "CARGO_REGISTRIES_ALTERNATIVE_TOKEN",
+            "rejected-fixture-token",
+        )
         .assert()
         .success();
+    assert_eq!(consumer.read_file("Cargo.toml"), original);
+    assert!(!consumer.root().join("Cargo.lock").exists());
+
+    cargo(&consumer.root())
+        .args(["metadata", "--format-version=1"])
+        .assert()
+        .success();
+    let before = consumer.read_file("Cargo.lock");
+    Package::new("itoa", "1.0.15").alternative(true).publish();
+    host("authenticated", &consumer).assert().success();
+    assert_ne!(consumer.read_file("Cargo.lock"), before);
+    let manifest = read_manifest(&consumer.root().join("Cargo.toml"));
+    let dependency = &manifest["dependencies"]["itoa"];
+    assert_eq!(dependency["registry"].as_str(), Some("alternative"));
+    assert_eq!(dependency["version"].as_str(), Some("=1.0.15"));
 }
 
 #[cargo_test]
@@ -150,7 +187,7 @@ fn per_invocation_registry_and_offline_policy_are_used() {
         .alternative_named("cold")
         .http_index()
         .build();
-    let project = Project::from_template(fixture());
+    let project = fixture_at("case");
     let caller = paths::root().join("separate-invocation");
     fs::create_dir_all(caller.join(".cargo")).unwrap();
     fs::write(
@@ -204,6 +241,27 @@ fn embedded_host() {
     let cwd = std::env::current_dir().unwrap();
     let request = breaking_upgrade(&root);
     match std::env::var("UPGRADE_EMBED_CASE").unwrap().as_str() {
+        "denied" => {
+            let error = upgrade::run(&UpgradeRequest::in_dir(&root).pinned(true)).unwrap_err();
+            assert!(
+                matches!(
+                    error.failure(),
+                    UpgradeFailure::Execution(ExecutionFailure::Registry {
+                        declaration_key, package, ..
+                    }) if declaration_key == "itoa" && package == "itoa"
+                ),
+                "{error:?}"
+            );
+            assert!(error.report().writes().all().is_empty());
+        }
+        "authenticated" => {
+            let report = upgrade::run(&UpgradeRequest::in_dir(&root).pinned(true)).unwrap();
+            assert_eq!(
+                report.writes().manifests().collect::<Vec<_>>(),
+                [root.join("Cargo.toml")]
+            );
+            assert_lockfile(&root.join("Cargo.lock"), LockfileChange::Modified, &report);
+        }
         "requests" => {
             let report = upgrade::run(&request.exclude(["rkyv07"])).unwrap();
             assert_manifest_writes(&root, &report);
